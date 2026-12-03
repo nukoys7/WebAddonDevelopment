@@ -16,6 +16,7 @@ const status = document.getElementById('status');
 const documentFrame = document.getElementById('documentFrame');
 const pptxPreview = document.getElementById("pptxPreview");
 const downloadButton = document.getElementById("downloadButton");
+const xlsxPreview = document.getElementById("xlsxPreview");
 
 let originalFile = null;
 let originalFilename = "document";
@@ -645,6 +646,109 @@ function displaySlides(slides, dimensions){
     });
 }
 
+function displayXlsx(workbook){
+    documentFrame.hidden = true;
+    pptxPreview.hidden = true;
+    xlsxPreview.hidden = false;
+
+    xlsxPreview.replaceChildren();
+
+    const tabs = document.createElement("div");
+    tabs.className = "sheet-tabs";
+
+    const sheetContent = document.createElement("div");
+
+    function showSheet(sheetName, activeButton){
+        const sheet = workbook.Sheets[sheetName];
+
+        sheetContent.replaceChildren();
+
+        const range = sheet["!ref"];
+
+        if(!range){
+            sheetContent.textContent = "このシートにはデータがありません.";
+            return;
+        }
+
+        const decoded = XLSX.utils.decode_range(range);
+
+        const table = document.createElement("table");
+        table.className = "sheet-table";
+
+        const maxRow = Math.min(decoded.e.r, decoded.s.r + 299);
+        const maxCols = Math.min(decoded.e.c, decoded.s.c + 49);
+
+        const headerRow = document.createElement("tr");
+        const corner = document.createElement("th");
+        headerRow.appendChild(corner);
+
+        for(let c = decoded.s.r; c <= maxCols; c++){
+            const th = document.createElement("th");
+            th.textContent = XLSX.utils.encode_col(c);
+            headerRow.appendChild(th);
+        }
+
+        table.appendChild(headerRow);
+
+        for(let r = decoded.s.r; r <= maxRow; r++){
+            const tr = document.createElement("tr");
+
+            const rowHeader = document.createElement("th");
+            rowHeader.textContent = r + 1;
+            tr.appendChild(rowHeader);
+
+            for(let c = decoded.s.c; c <= maxCols; c++){
+                const address = XLSX.utils.encode_cell({
+                    r: r,
+                    c: c
+                });
+
+                const cell = sheet[address];
+                const td = document.createElement("td");
+
+                if(cell){
+                    td.textContent =
+                        cell.w !== undefined
+                            ? cell.w
+                            : cell.v ?? "";
+                }
+
+                tr.appendChild(td);
+            }
+
+            table.appendChild(tr);
+        }
+
+        sheetContent.appendChild(table);
+
+        tabs.querySelectorAll(".sheet-tab").forEach(button => {
+            button.classList.remove("active");
+        });
+
+        activeButton.classList.add("active");
+    }
+
+    workbook.SheetNames.forEach((sheetName, index) => {
+        const button = document.createElement("button");
+
+        button.className = "sheet-tab";
+        button.textContent = sheetName;
+
+        button.addEventListener("click", () => {
+            showSheet(sheetName, button);
+        });
+
+        tabs.appendChild(button);
+
+        if(index === 0){
+            showSheet(sheetName, button);
+        }
+    });
+
+    xlsxPreview.appendChild(tabs);
+    xlsxPreview.appendChild(sheetContent);
+}
+
 async function loadFile(){
     try{
         if(!fileUrl){
@@ -686,6 +790,11 @@ async function loadFile(){
             contentType ===
             "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 
+        const isXlsx =
+            lowerFilename.endsWith(".xlsx") ||
+            contentType ===
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
         const isPdf =
             lowerFilename.endsWith(".pdf") ||
             contentType === "application/pdf";
@@ -699,6 +808,7 @@ async function loadFile(){
         console.log("DOCX判定:", isDocx);
         console.log("DOC判定:", isDoc);
         console.log("PPTX:", isPptx);
+        console.log("XLSX:", isXlsx);
 
         const arrayBuffer = await response.arrayBuffer();
 
@@ -710,6 +820,29 @@ async function loadFile(){
         downloadButton.disabled = false;
 
         let html;
+
+        if(isXlsx){
+            if(typeof XLSX === "undefined"){
+                throw new Error("SheetJSが読み込まれていません");
+            }
+
+            status.textContent = "Excelを解析しています...";
+
+            const workbook = XLSX.read(arrayBuffer, {
+                type: "array"
+            });
+
+            if(workbook.SheetNames.length === 0){
+                throw new Error("シートが見つかりません");
+            }
+
+            displayXlsx(workbook);
+
+            status.textContent =
+                `表示完了: ${filename} (${workbook.SheetNames.length}シート)`;
+
+            return;
+        }
 
         if(isPptx){
             if(typeof JSZip === "undefined"){
