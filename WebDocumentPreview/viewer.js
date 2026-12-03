@@ -671,6 +671,8 @@ function displayXlsx(workbook){
         }
 
         const decoded = XLSX.utils.decode_range(range);
+        const colProps = sheet["!cols"] || [];
+        const rowProps = sheet["!rows"] || [];
 
         const table = document.createElement("table");
         table.className = "sheet-table";
@@ -682,9 +684,18 @@ function displayXlsx(workbook){
         const corner = document.createElement("th");
         headerRow.appendChild(corner);
 
-        for(let c = decoded.s.r; c <= maxCols; c++){
+        for(let c = decoded.s.c; c <= maxCols; c++){
             const th = document.createElement("th");
             th.textContent = XLSX.utils.encode_col(c);
+
+            const col = colProps[c];
+
+            if(col && col.wpx){
+                th.style.width = `${col.wpx}px`;
+            } else if(col && col.wch){
+                th.style.width = `${col.wch * 7 + 5}px`;
+            }
+
             headerRow.appendChild(th);
         }
 
@@ -692,6 +703,11 @@ function displayXlsx(workbook){
 
         for(let r = decoded.s.r; r <= maxRow; r++){
             const tr = document.createElement("tr");
+            const row = rowProps[r];
+
+            if(row && row.hpx){
+                tr.style.height = `${row.hpx}px`;
+            }
 
             const rowHeader = document.createElement("th");
             rowHeader.textContent = r + 1;
@@ -705,6 +721,13 @@ function displayXlsx(workbook){
 
                 const cell = sheet[address];
                 const td = document.createElement("td");
+                const col = colProps[c];
+
+                if(col && col.wpx){
+                    td.style.width = `${col.wpx}px`;
+                } else if(col && col.wch){
+                    td.style.width = `${col.wch * 7 + 5}px`;
+                }
 
                 if(cell){
                     td.textContent =
@@ -829,7 +852,8 @@ async function loadFile(){
             status.textContent = "Excelを解析しています...";
 
             const workbook = XLSX.read(arrayBuffer, {
-                type: "array"
+                type: "array",
+                cellStyles: true
             });
 
             if(workbook.SheetNames.length === 0){

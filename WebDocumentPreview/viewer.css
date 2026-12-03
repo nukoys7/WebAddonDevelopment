@@ -151,3 +151,15 @@ main {
     text-align: center;
     font-weight: normal;
 }
+
+main:has(#xlsxPreview:not([hidden])) {
+    padding-top: 0;
+}
+
+
+/* hidden属性がCSSによって上書きされないようにする */
+#documentFrame[hidden],
+#pptxPreview[hidden],
+#xlsxPreview[hidden] {
+    display: none !important;
+}
