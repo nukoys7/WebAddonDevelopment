@@ -163,3 +163,18 @@ main:has(#xlsxPreview:not([hidden])) {
 #xlsxPreview[hidden] {
     display: none !important;
 }
+
+/* Excelセルの書式 */
+#xlsxPreview .sheet-table td {
+    box-sizing: border-box;
+    overflow-wrap: anywhere;
+}
+
+#xlsxPreview .sheet-table {
+    border-collapse: collapse;
+    table-layout: fixed;
+}
+
+#xlsxPreview .sheet-table td {
+    background-clip: padding-box;
+}

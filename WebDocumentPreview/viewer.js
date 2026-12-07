@@ -646,7 +646,238 @@ function displaySlides(slides, dimensions){
     });
 }
 
-function displayXlsx(workbook){
+function applyXlsxCellStyle(td, cell, fontStyle){
+    if(!cell || !cell.s) return;
+
+    const style = cell.s;
+
+    const fillColor =
+        style.fgColor?.rgb ||
+        style.fgColor?.argb;
+    
+    if(fillColor && style?.patternType === "solid"){
+        td.style.backgroundColor =
+            "#" + fillColor.slice(-6);
+    }
+    
+    if(fillColor){
+        td.style.backgroundColor =
+            "#" + fillColor.slice(-6);
+    }
+
+    const fontColor =
+        style.fill?.fgColor?.rgb ||
+        style.fill?.fgColor?.argb;
+
+    if (fontColor){
+        td.style.color =
+            "#" + fontColor.slice(-6);
+    }
+
+    if(fontStyle?.color){
+        td.style.color = fontStyle.color;
+    }
+
+    if(fontStyle?.bold){
+        td.style.fontWeight = "bold";
+    }
+
+    if(fontStyle?.italic){
+        td.style.fontStyle = "italic";
+    }
+
+    if(fontStyle?.size){
+        td.style.fontSize =
+            `${fontStyle.size}pt`;
+    }
+
+    if(fontStyle?.underline){
+        td.style.textDecoration = "underline";
+    }
+
+    if(style.alignment?.horizontal){
+        td.style.textAlign =
+            style.alignment.horizontal;
+    }
+
+    if(style.alignment?.vertical){
+        const vertical = style.alignment.vertical;
+
+        const verticalMap = {
+            top: "top",
+            center: "middle",
+            bottom: "bottom"
+        };
+
+        td.style.verticalAlign =
+            verticalMap[vertical] || "middle";
+    }
+
+    if(style.alignment?.wrapText){
+        td.style.whiteSpace = "pre-wrap";
+    }
+}
+
+async function getXlsxFontStyles(zip, workbook){
+
+    const result = {};
+
+    const MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+
+    console.log("Excel内部のファイル一覧:");
+
+    Object.keys(zip.files).forEach(path => {
+        console.log(path);
+    });
+
+    const stylesFile = zip.file("xl/styles.xml");
+
+    if(!stylesFile){
+        console.warn("styles.xmlが見つかりません");
+        return result;
+    }
+
+    const stylesXml = await stylesFile.async("string");
+    const stylesDoc = parseXml(stylesXml);
+
+    const fontsElement = stylesDoc.getElementsByTagNameNS(
+        MAIN_NS,
+        "fonts"
+    )[0];
+
+    const fonts = [];
+
+    if(fontsElement){
+        const fontElements = fontsElement.getElementsByTagNameNS(
+            MAIN_NS,
+            "font"
+        );
+
+        for(const fontElement of fontElements){
+            const getChild = (name) =>
+                fontElement.getElementsByTagNameNS(
+                    MAIN_NS,
+                    name
+                )[0];
+
+            const boldElement = getChild("b");
+            const italicElement = getChild("i");
+            const underlineElement = getChild("u");
+            const szElement = getChild("sz");
+            const colorElement = getChild("color");
+
+            let color = null;
+
+            if(colorElement){
+                const rgb = colorElement.getAttribute("rgb");
+
+                if(rgb){
+                    color = "#" + rgb.slice(-6);
+                }
+            }
+
+            fonts.push({
+                bold: !!boldElement &&
+                    boldElement.getAttribute("val") !== "0",
+                italic: !!italicElement &&
+                    italicElement.getAttribute("val") !== "0",
+                underline: !!underlineElement &&
+                    underlineElement.getAttribute("val") !== "0",
+                size: szElement
+                    ? Number(szElement.getAttribute("val"))
+                    : null,
+                color
+            });
+        }
+    }
+
+    const cellXfsElement = stylesDoc.getElementsByTagNameNS(
+        MAIN_NS,
+        "cellXfs"
+    )[0];
+
+    const cellXfs = [];
+
+    if(cellXfsElement){
+        const xfElements = cellXfsElement.getElementsByTagNameNS(
+            MAIN_NS,
+            "xf"
+        );
+
+        for(const xf of xfElements){
+            cellXfs.push(
+                Number(xf.getAttribute("fontId") || 0)
+            );
+        }
+    }
+
+    const workbookFile = zip.file("xl/workbook.xml");
+    const relsFile = zip.file("xl/_rels/workbook.xml.rels");
+    
+    if(!workbookFile || !relsFile){
+        console.warn("workbook.xmlまたはそのリレーションが見つかりません");
+        return result;
+    }
+
+    const workbookXml = await workbookFile.async("string");
+    const workbookDoc = parseXml(workbookXml);
+
+    const relationships = await getRelationships(
+        zip,
+        "xl/_rels/workbook.xml.rels",
+        "xl/"
+    );
+
+    const sheetElements =
+        workbookDoc.getElementsByTagNameNS(
+            MAIN_NS,
+            "sheet"
+        );
+
+    for(const sheetElement of sheetElements){
+
+        const sheetName = sheetElement.getAttribute("name");
+
+        const relationId =
+            sheetElement.getAttributeNS(OFFICE_REL_NS, "id");
+
+        const sheetPath = relationships[relationId];
+
+        if(!sheetPath) continue;
+
+        const sheetFile = zip.file(sheetPath);
+
+        if(!sheetFile) continue;
+
+        const sheetXml = await sheetFile.async("string");
+        const sheetDoc = parseXml(sheetXml);
+
+        const cellElements =
+            sheetDoc.getElementsByTagNameNS(MAIN_NS, "c");
+
+        const sheetStyles = {};
+
+        for(const cellElement of cellElements){
+
+            const address = cellElement.getAttribute("r");
+            const styleIndex =
+                Number(cellElement.getAttribute("s") || 0);
+
+            const fontIndex = cellXfs[styleIndex] ?? 0;
+            const font = fonts[fontIndex];
+
+            if(font){
+                sheetStyles[address] = font;
+            }
+        }
+
+        result[sheetName] = sheetStyles;
+    }
+
+    return result;
+}
+
+function displayXlsx(workbook, fontStylesBysheet = {}){
     documentFrame.hidden = true;
     pptxPreview.hidden = true;
     xlsxPreview.hidden = false;
@@ -734,6 +965,10 @@ function displayXlsx(workbook){
                         cell.w !== undefined
                             ? cell.w
                             : cell.v ?? "";
+
+                    const fontStyle = fontStylesBysheet[sheetName]?.[address];
+                    
+                    applyXlsxCellStyle(td, cell, fontStyle);
                 }
 
                 tr.appendChild(td);
@@ -856,11 +1091,62 @@ async function loadFile(){
                 cellStyles: true
             });
 
+            const zip = await JSZip.loadAsync(arrayBuffer);
+
+            const fontStyleBysheet = 
+                await getXlsxFontStyles(zip, workbook);
+
+            console.log("シートごとのフォントスタイル情報:", fontStyleBysheet);
+
+            const firstSheet = 
+                workbook.Sheets[workbook.SheetNames[0]];
+            
+            const styledCells = Object.entries(firstSheet)
+                .filter(([key, cell]) =>
+                    !key.startsWith("!") &&
+                    cell &&
+                    cell.s);
+
+            console.log("書式情報を持つセル:", styledCells);
+
+            console.log("セルの書式サンプル:", styledCells.slice(0, 10));
+
+            // 書式情報の詳細を確認
+            console.log(
+                "書式の詳細:",
+                styledCells.slice(0, 10).map(([address, cell]) => ({
+                    address: address,
+                    style: cell.s,
+                    fill: cell.s?.fill,
+                    font: cell.s?.font,
+                    alignment: cell.s?.alignment,
+                    border: cell.s?.border
+                }))
+            );
+
+            // cell.sの内部構造を確認
+            const styleSamples = styledCells.slice(0, 10).map(
+                ([address, cell]) => ({
+                    address: address,
+                    styleType: typeof cell.s,
+                    styleValue: cell.s,
+                    styleKeys:
+                        typeof cell.s === "object"
+                            ? Object.keys(cell.s)
+                            : []
+                })
+            );
+
+            console.log(
+                "cell.sの内部構造:",
+                JSON.stringify(styleSamples, null, 2)
+            );
+
             if(workbook.SheetNames.length === 0){
                 throw new Error("シートが見つかりません");
             }
 
-            displayXlsx(workbook);
+            displayXlsx(workbook, fontStyleBysheet);
 
             status.textContent =
                 `表示完了: ${filename} (${workbook.SheetNames.length}シート)`;
