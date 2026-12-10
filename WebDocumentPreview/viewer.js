@@ -646,8 +646,8 @@ function displaySlides(slides, dimensions){
     });
 }
 
-function applyXlsxCellStyle(td, cell, fontStyle){
-    if(!cell || !cell.s) return;
+function applyXlsxCellStyle(td, cell, fontStyle, borderStyle){
+    if(!cell) return;
 
     const style = cell.s;
 
@@ -693,6 +693,23 @@ function applyXlsxCellStyle(td, cell, fontStyle){
 
     if(fontStyle?.underline){
         td.style.textDecoration = "underline";
+    }
+
+        // 罫線を適用
+    if(borderStyle?.top){
+        td.style.borderTop = borderStyle.top;
+    }
+
+    if(borderStyle?.bottom){
+        td.style.borderBottom = borderStyle.bottom;
+    }
+
+    if(borderStyle?.left){
+        td.style.borderLeft = borderStyle.left;
+    }
+
+    if(borderStyle?.right){
+        td.style.borderRight = borderStyle.right;
     }
 
     if(style.alignment?.horizontal){
@@ -877,7 +894,190 @@ async function getXlsxFontStyles(zip, workbook){
     return result;
 }
 
-function displayXlsx(workbook, fontStylesBysheet = {}){
+async function getXlesBorderStyles(zip){
+    const result = {};
+
+    const MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+
+    const stylesFile = zip.file("xl/styles.xml");
+
+    if(!stylesFile){
+        console.warn("styles.xmlが見つかりません");
+        return result;
+    }
+
+    const stylesXml = await stylesFile.async("string");
+    const stylesDoc = parseXml(stylesXml);
+
+    const bordersElement = stylesDoc.getElementsByTagNameNS(
+        MAIN_NS,
+        "borders"
+    )[0];
+
+    const borders = [];
+
+    if(bordersElement){
+        const borderElements = bordersElement.getElementsByTagNameNS(
+            MAIN_NS,
+            "border"
+        );
+
+        const sideNames = [
+            "top",
+            "bottom",
+            "left",
+            "right"
+        ];
+
+        const styleMap = {
+            thin: ["1px", "solid"],
+            medium: ["2px", "solid"],
+            thick: ["3px", "solid"],
+            dashed: ["1px", "dashed"],
+            dotted: ["1px", "dotted"],
+            double: ["3px", "double"],
+            hair: ["1px", "solid"],
+            dashDot: ["1px", "dashed"],
+            dashDotDot: ["1px", "dashed"],
+            mediumDashed: ["2px", "dashed"],
+            mediumDashDot: ["2px", "dashed"],
+            mediumDashDotDot: ["2px", "dashed"],
+            slantDashDot: ["2px", "dashed"]
+        };
+
+        for(const borderELement of borderElements){
+            const border = {};
+
+            for(const sideName of sideNames){
+                const sideElement = borderELement.getElementsByTagNameNS(
+                    MAIN_NS,
+                    sideName
+                )[0];
+                
+                if(!sideElement) continue;
+
+                const excelStyle = sideElement.getAttribute("style");
+
+                if(!excelStyle || !styleMap[excelStyle]) continue;
+
+                const [width, style] = styleMap[excelStyle];
+
+                const colorElement =
+                    sideElement.getElementsByTagNameNS(
+                        MAIN_NS,
+                        "color"
+                    )[0];
+                
+                let color = "#000000";
+
+                if(colorElement){
+                    const rgb = colorElement.getAttribute("rgb");
+
+                    if(rgb){
+                        color = "#" + rgb.slice(-6);
+                    }
+                }
+
+                border[sideName] = 
+                    `${width} ${style} ${color}`;
+            }
+
+            borders.push(border);
+        }
+    }
+
+    const cellXfsElement = stylesDoc.getElementsByTagNameNS(
+        MAIN_NS,
+        "cellXfs"
+    )[0];
+
+    const cellXfs = [];
+
+    if(cellXfsElement){
+        const xfElements = cellXfsElement.getElementsByTagNameNS(
+            MAIN_NS,
+            "xf"
+        );
+
+        for(const xf of xfElements){
+            cellXfs.push(
+                Number(xf.getAttribute("borderId") || 0)
+            );
+        }
+    }
+
+    const workbookFile = zip.file("xl/workbook.xml");
+
+    if(!workbookFile){
+        return result;
+    }
+
+    const workbookXml = await workbookFile.async("string");
+    const workbookDoc = parseXml(workbookXml);
+
+    const relationships = await getRelationships(
+        zip,
+        "xl/_rels/workbook.xml.rels",
+        "xl/"
+    );
+
+    const sheetElements = 
+        workbookDoc.getElementsByTagNameNS(
+            MAIN_NS,
+            "sheet"
+        );
+    
+    for(const sheetElement of sheetElements){
+
+        const sheetName = sheetElement.getAttribute("name");
+
+        const relationId =
+            sheetElement.getAttributeNS(OFFICE_REL_NS, "id");
+
+        const sheetPath = relationships[relationId];
+
+        if(!sheetPath) continue;
+
+        const sheetFile = zip.file(sheetPath);
+
+        if(!sheetFile) continue;
+
+        const sheetXml = await sheetFile.async("string");
+        const sheetDoc = parseXml(sheetXml);
+
+        const cellElements = 
+            sheetDoc.getElementsByTagNameNS(MAIN_NS, "c");
+
+        const sheetBorders = {};
+
+        for(const cellElement of cellElements){
+            
+            const address = cellElement.getAttribute("r");
+
+            const styleIndex = 
+                Number(cellElement.getAttribute("s") || 0);
+
+            const borderIndex = cellXfs[styleIndex] ?? 0;
+
+            const border = borders[borderIndex];
+
+            if(border && Object.keys(border).length > 0){
+                sheetBorders[address] = border;
+            }
+        }
+
+        result[sheetName] = sheetBorders;
+    }
+
+    return result;
+}
+
+
+function displayXlsx(
+    workbook,
+    fontStylesBysheet = {},
+    borderStylesBysheet = {}
+){
     documentFrame.hidden = true;
     pptxPreview.hidden = true;
     xlsxPreview.hidden = false;
@@ -967,8 +1167,15 @@ function displayXlsx(workbook, fontStylesBysheet = {}){
                             : cell.v ?? "";
 
                     const fontStyle = fontStylesBysheet[sheetName]?.[address];
+
+                    const borderStyle = borderStylesBysheet[sheetName]?.[address];
                     
-                    applyXlsxCellStyle(td, cell, fontStyle);
+                    applyXlsxCellStyle(
+                        td,
+                        cell,
+                        fontStyle,
+                        borderStyle
+                    );
                 }
 
                 tr.appendChild(td);
@@ -1098,6 +1305,14 @@ async function loadFile(){
 
             console.log("シートごとのフォントスタイル情報:", fontStyleBysheet);
 
+            const borderStylesBysheet =
+                await getXlesBorderStyles(zip);
+
+            console.log(
+                "シートごとの罫線情報:",
+                borderStylesBysheet
+            );
+
             const firstSheet = 
                 workbook.Sheets[workbook.SheetNames[0]];
             
@@ -1146,7 +1361,11 @@ async function loadFile(){
                 throw new Error("シートが見つかりません");
             }
 
-            displayXlsx(workbook, fontStyleBysheet);
+            displayXlsx(
+                workbook,
+                fontStyleBysheet,
+                borderStylesBysheet
+            );
 
             status.textContent =
                 `表示完了: ${filename} (${workbook.SheetNames.length}シート)`;
